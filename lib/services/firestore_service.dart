@@ -1,8 +1,6 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_storage/firebase_storage.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:uuid/uuid.dart';
-import 'dart:io';
 import '../models/user_model.dart';
 import '../models/new_model.dart';
 import '../models/resource_model.dart';
@@ -160,196 +158,497 @@ class FirestoreService {
             .toList());
   }
 
-  // ──────────────────────────────────────────────
-  //  Resource Management
-  // ──────────────────────────────────────────────
-
-  /// Upload PDF file to Firebase Storage
-  Future<String> uploadPdfToStorage(File file, String fileName) async {
-    try {
-      final storageRef = FirebaseStorage.instance.ref().child('resources/$fileName');
-      final uploadTask = await storageRef.putFile(file);
-      final downloadUrl = await uploadTask.ref.getDownloadURL();
-      return downloadUrl;
-    } catch (e) {
-      throw Exception('Failed to upload PDF: $e');
-    }
+  /// Stream the count of communities a user has joined
+  /// NOTE: joinedCommunities is stored in 'user_communities' collection, not 'users'
+  Stream<int> streamUserCommunityCount(String userId) {
+    return _firestore.collection('user_communities').doc(userId).snapshots().map((doc) {
+      if (!doc.exists || doc.data() == null) return 0;
+      final data = doc.data()!;
+      final communities = data['joinedCommunities'] as List<dynamic>?;
+      return communities?.length ?? 0;
+    });
   }
 
-  /// Create a new resource
-  Future<void> createResource(Resource resource) async {
-    await _firestore.collection('resources').doc(resource.id).set(resource.toFirestore());
-  }
-
-  /// Stream all resources
-  Stream<List<Resource>> streamResources() {
-    return _firestore.collection('resources')
-        .orderBy('uploadDate', descending: true)
-        .snapshots()
-        .map((snapshot) => snapshot.docs
-            .map((doc) => Resource.fromFirestore(doc))
-            .toList());
-  }
-
-  /// Stream resources by category
-  Stream<List<Resource>> streamResourcesByCategory(String category) {
-    if (category == ResourceCategory.all) {
-      return streamResources();
-    }
-    return _firestore.collection('resources')
-        .where('category', isEqualTo: category)
-        .orderBy('uploadDate', descending: true)
-        .snapshots()
-        .map((snapshot) => snapshot.docs
-            .map((doc) => Resource.fromFirestore(doc))
-            .toList());
-  }
-
-  /// High-level method to upload a resource (Google Drive Link and metadata)
-  Future<bool> uploadResource({
-    required String title,
-    required String description,
-    required String category,
-    required String driveLink,
-  }) async {
-    try {
-      final currentUser = FirebaseAuth.instance.currentUser;
-      if (currentUser == null) {
-        throw Exception('User not logged in');
-      }
-
-      final userDoc = await _usersCollection.doc(currentUser.uid).get();
-      if (!userDoc.exists || userDoc.data() == null) {
-        throw Exception('User profile not found');
-      }
-
-      final userName = userDoc.data()!['name'] ?? 'Unknown Alumni';
-      final resourceId = const Uuid().v4();
-      
-      // Create Resource object with the Drive link stored in pdfUrl field
-      final resource = Resource(
-        id: resourceId,
-        title: title,
-        description: description,
-        pdfUrl: driveLink.trim(),
-        category: category,
-        uploadedBy: currentUser.uid,
-        uploadedByName: userName,
-        uploadDate: DateTime.now(),
-      );
-      
-      // Save to Firestore
-      await createResource(resource);
-      
-      return true;
-    } catch (e) {
-      print('Error uploading resource: $e');
-      return false;
-    }
-  }
-
-  /// Delete a resource
-  Future<void> deleteResource(String resourceId) async {
-    try {
-      await _firestore.collection('resources').doc(resourceId).delete();
-    } catch (e) {
-      throw Exception('Failed to delete resource: $e');
-    }
-  }
-
-  /// Get resources uploaded by a specific user
-  Stream<List<Resource>> streamUserResources(String userId) {
-    return _firestore.collection('resources')
-        .where('uploadedBy', isEqualTo: userId)
-        .orderBy('uploadDate', descending: true)
-        .snapshots()
-        .map((snapshot) => snapshot.docs
-            .map((doc) => Resource.fromFirestore(doc))
-            .toList());
-  }
-
-  /// Search resources by title or description
-  Future<List<Resource>> searchResources(String query) async {
-    try {
-      final snapshot = await _firestore.collection('resources').get();
-      final allResources = snapshot.docs
-          .map((doc) => Resource.fromFirestore(doc))
-          .toList();
-      
-      final lowerQuery = query.toLowerCase();
-      return allResources.where((resource) {
-        return resource.title.toLowerCase().contains(lowerQuery) ||
-               resource.description.toLowerCase().contains(lowerQuery);
-      }).toList();
-    } catch (e) {
-      print('Error searching resources: $e');
-      return [];
-    }
-  }
-
-  /// Get matched alumni based on student interests
-  Future<List<AppUser>> getMatchedAlumni(List<String> interests) async {
-    try {
-      if (interests.isEmpty) return [];
-
-      final snapshot = await _usersCollection
-          .where('role', isEqualTo: 'alumni')
-          .where('verificationStatus', isEqualTo: 'verified')
-          .get();
-
-      final List<AppUser> allAlumni = snapshot.docs
-          .map((doc) => AppUser.fromMap(doc.data(), doc.id))
-          .toList();
-
-      // Filter alumni who match any of the interests
-      return allAlumni.where((alumni) {
-        final industry = alumni.industry?.toLowerCase() ?? '';
-        final jobRole = alumni.jobRole?.toLowerCase() ?? '';
-        final mentorInterests = alumni.mentorshipInterests?.map((e) => e.toLowerCase()).toList() ?? [];
-
-        return interests.any((interest) {
-          final lowInterest = interest.toLowerCase();
-          return industry.contains(lowInterest) ||
-                 jobRole.contains(lowInterest) ||
-                 mentorInterests.any((mi) => mi.contains(lowInterest));
-        });
-      }).toList();
-    } catch (e) {
-      print('Error matching alumni: $e');
-      return [];
-    }
-  }
-
-  /// Stream matched alumni based on student interests
+  /// Stream alumni that match the user's career interests
   Stream<List<AppUser>> streamMatchedAlumni(List<String> interests) {
-    if (interests.isEmpty) return Stream.value([]);
-
+    if (interests.isEmpty) {
+      // Return all verified alumni if no interests specified
+      return streamAllUsers();
+    }
+    
     return _usersCollection
         .where('role', isEqualTo: 'alumni')
         .where('verificationStatus', isEqualTo: 'verified')
         .snapshots()
         .map((snapshot) {
-      final allAlumni = snapshot.docs
-          .map((doc) => AppUser.fromMap(doc.data(), doc.id))
-          .toList();
-
-      return allAlumni.where((alumni) {
-        final industry = alumni.industry?.toLowerCase() ?? '';
-        final jobRole = alumni.jobRole?.toLowerCase() ?? '';
-        final mentorInterests = alumni.mentorshipInterests?.map((e) => e.toLowerCase()).toList() ?? [];
-
-        return interests.any((interest) {
-          final lowInterest = interest.toLowerCase();
-          return industry.contains(lowInterest) ||
-                 jobRole.contains(lowInterest) ||
-                 mentorInterests.any((mi) => mi.contains(lowInterest));
+          final allAlumni = snapshot.docs
+              .map((doc) => AppUser.fromMap(doc.data(), doc.id))
+              .toList();
+          
+          // Filter by matching interests
+          final matched = allAlumni.where((alumni) {
+            final mentorshipInterests = alumni.mentorshipInterests ?? [];
+            final alumniIndustry = alumni.industry?.toLowerCase() ?? '';
+            
+            // Check if any of the user's interests match the alumni's mentorship interests or industry
+            for (final interest in interests) {
+              final lowerInterest = interest.toLowerCase();
+              if (mentorshipInterests.any((m) => m.toLowerCase().contains(lowerInterest))) {
+                return true;
+              }
+              if (alumniIndustry.contains(lowerInterest)) {
+                return true;
+              }
+            }
+            return false;
+          }).toList();
+          
+          // If no matches, return some alumni anyway
+          return matched.isNotEmpty ? matched : allAlumni.take(5).toList();
         });
-      }).toList();
+  }
+
+  /// Get alumni that match the user's career interests (non-stream version)
+  Future<List<AppUser>> getMatchedAlumni(List<String> interests) async {
+    final snapshot = await _usersCollection
+        .where('role', isEqualTo: 'alumni')
+        .where('verificationStatus', isEqualTo: 'verified')
+        .get();
+    
+    final allAlumni = snapshot.docs
+        .map((doc) => AppUser.fromMap(doc.data(), doc.id))
+        .toList();
+    
+    if (interests.isEmpty) {
+      return allAlumni.take(10).toList();
+    }
+    
+    // Filter by matching interests
+    final matched = allAlumni.where((alumni) {
+      final mentorshipInterests = alumni.mentorshipInterests ?? [];
+      final alumniIndustry = alumni.industry?.toLowerCase() ?? '';
+      
+      for (final interest in interests) {
+        final lowerInterest = interest.toLowerCase();
+        if (mentorshipInterests.any((m) => m.toLowerCase().contains(lowerInterest))) {
+          return true;
+        }
+        if (alumniIndustry.contains(lowerInterest)) {
+          return true;
+        }
+      }
+      return false;
+    }).toList();
+    
+    return matched.isNotEmpty ? matched : allAlumni.take(5).toList();
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // EVENT-RELATED METHODS
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  /// Get events collection reference
+  CollectionReference<Map<String, dynamic>> get _eventsCollection =>
+      _firestore.collection('events');
+
+  /// Create a new event
+  Future<void> createEvent(Event event) async {
+    await _eventsCollection.doc(event.id).set(event.toMap());
+  }
+
+  /// Stream all upcoming events (sorted by date ascending)
+  Stream<List<Event>> streamUpcomingEvents() {
+    return _eventsCollection
+        .where('eventDate', isGreaterThan: Timestamp.now())
+        .orderBy('eventDate', descending: false)
+        .snapshots()
+        .map((snapshot) => snapshot.docs
+            .map((doc) => Event.fromMap(doc.data(), doc.id))
+            .toList());
+  }
+
+  /// Stream all past events (sorted by date descending)
+  Stream<List<Event>> streamPastEvents() {
+    return _eventsCollection
+        .where('eventDate', isLessThan: Timestamp.now())
+        .orderBy('eventDate', descending: true)
+        .snapshots()
+        .map((snapshot) => snapshot.docs
+            .map((doc) => Event.fromMap(doc.data(), doc.id))
+            .toList());
+  }
+
+  /// Stream events created by a specific user (alumni)
+  Stream<List<Event>> streamMyCreatedEvents(String userId) {
+    return _eventsCollection
+        .where('createdByUserId', isEqualTo: userId)
+        .orderBy('eventDate', descending: true)
+        .snapshots()
+        .map((snapshot) => snapshot.docs
+            .map((doc) => Event.fromMap(doc.data(), doc.id))
+            .toList());
+  }
+
+  /// Get the next upcoming event (latest one)
+  Stream<Event?> streamNextEvent() {
+    return _eventsCollection
+        .where('eventDate', isGreaterThan: Timestamp.now())
+        .orderBy('eventDate', descending: false)
+        .limit(1)
+        .snapshots()
+        .map((snapshot) {
+          if (snapshot.docs.isEmpty) return null;
+          return Event.fromMap(snapshot.docs.first.data(), snapshot.docs.first.id);
+        });
+  }
+
+  /// Register a user for an event
+  Future<bool> registerForEvent(String eventId, String userId) async {
+    final docRef = _eventsCollection.doc(eventId);
+    
+    return _firestore.runTransaction((transaction) async {
+      final doc = await transaction.get(docRef);
+      if (!doc.exists) return false;
+      
+      final event = Event.fromMap(doc.data()!, doc.id);
+      if (event.isFull) return false;
+      if (event.isUserRegistered(userId)) return false;
+      
+      final updatedList = [...event.registeredUserIds, userId];
+      transaction.update(docRef, {'registeredUserIds': updatedList});
+      return true;
     });
   }
 
-  /// Send mentorship request
+  /// Unregister a user from an event
+  Future<void> unregisterFromEvent(String eventId, String userId) async {
+    final docRef = _eventsCollection.doc(eventId);
+    
+    await _firestore.runTransaction((transaction) async {
+      final doc = await transaction.get(docRef);
+      if (!doc.exists) return;
+      
+      final event = Event.fromMap(doc.data()!, doc.id);
+      final updatedList = event.registeredUserIds.where((id) => id != userId).toList();
+      transaction.update(docRef, {'registeredUserIds': updatedList});
+    });
+  }
+
+  /// Get total count of verified alumni
+  Future<int> getAlumniCount() async {
+    final snapshot = await _usersCollection
+        .where('role', isEqualTo: 'alumni')
+        .where('verificationStatus', isEqualTo: 'verified')
+        .count()
+        .get();
+    return snapshot.count ?? 0;
+  }
+
+  /// Stream total count of verified alumni
+  Stream<int> streamAlumniCount() {
+    return _usersCollection
+        .where('role', isEqualTo: 'alumni')
+        .where('verificationStatus', isEqualTo: 'verified')
+        .snapshots()
+        .map((snapshot) => snapshot.docs.length);
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // SAVED ALUMNI METHODS
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  /// Save an alumni to user's saved list
+  Future<void> saveAlumni(String userId, String alumniId) async {
+    await _usersCollection.doc(userId).update({
+      'savedAlumniIds': FieldValue.arrayUnion([alumniId]),
+    });
+  }
+
+  /// Unsave an alumni from user's saved list
+  Future<void> unsaveAlumni(String userId, String alumniId) async {
+    await _usersCollection.doc(userId).update({
+      'savedAlumniIds': FieldValue.arrayRemove([alumniId]),
+    });
+  }
+
+  /// Check if alumni is saved
+  Future<bool> isAlumniSaved(String userId, String alumniId) async {
+    final user = await getUser(userId);
+    final savedIds = user?.savedAlumniIds ?? [];
+    return savedIds.contains(alumniId);
+  }
+
+  /// Stream saved alumni list
+  Stream<List<AppUser>> streamSavedAlumni(String userId) {
+    return _usersCollection.doc(userId).snapshots().asyncMap((userDoc) async {
+      final data = userDoc.data();
+      if (data == null) return <AppUser>[];
+      
+      final savedIds = List<String>.from(data['savedAlumniIds'] ?? []);
+      if (savedIds.isEmpty) return <AppUser>[];
+      
+      final futures = savedIds.map((id) => getUser(id));
+      final users = await Future.wait(futures);
+      return users.whereType<AppUser>().toList();
+    });
+  }
+
+  /// Get unique industries from all alumni (for dynamic filters)
+  Future<List<String>> getUniqueIndustries() async {
+    final snapshot = await _usersCollection
+        .where('role', isEqualTo: 'alumni')
+        .where('verificationStatus', isEqualTo: 'verified')
+        .get();
+    
+    final industries = <String>{};
+    for (final doc in snapshot.docs) {
+      final industry = doc.data()['industry'] as String?;
+      if (industry != null && industry.isNotEmpty) {
+        industries.add(industry);
+      }
+    }
+    return industries.toList()..sort();
+  }
+
+  /// Stream unique industries from all alumni
+  Stream<List<String>> streamUniqueIndustries() {
+    return _usersCollection
+        .where('role', isEqualTo: 'alumni')
+        .where('verificationStatus', isEqualTo: 'verified')
+        .snapshots()
+        .map((snapshot) {
+          final industries = <String>{};
+          for (final doc in snapshot.docs) {
+            final industry = doc.data()['industry'] as String?;
+            if (industry != null && industry.isNotEmpty) {
+              industries.add(industry);
+            }
+          }
+          return industries.toList()..sort();
+        });
+  }
+
+  /// Stream upcoming events excluding those created by the given user
+  Stream<List<Event>> streamUpcomingEventsExcludingOwn(String userId) {
+    return _eventsCollection
+        .where('eventDate', isGreaterThan: Timestamp.now())
+        .orderBy('eventDate', descending: false)
+        .snapshots()
+        .map((snapshot) => snapshot.docs
+            .map((doc) => Event.fromMap(doc.data(), doc.id))
+            .where((event) => event.createdByUserId != userId)
+            .toList());
+  }
+
+  /// Get the next upcoming event not created by the user
+  Stream<Event?> streamNextEventExcludingOwn(String userId) {
+    return _eventsCollection
+        .where('eventDate', isGreaterThan: Timestamp.now())
+        .orderBy('eventDate', descending: false)
+        .snapshots()
+        .map((snapshot) {
+          final events = snapshot.docs
+              .map((doc) => Event.fromMap(doc.data(), doc.id))
+              .where((event) => event.createdByUserId != userId)
+              .toList();
+          return events.isEmpty ? null : events.first;
+        });
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // RESOURCE-RELATED METHODS
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  /// Get resources collection reference
+  CollectionReference<Map<String, dynamic>> get _resourcesCollection =>
+      _firestore.collection('resources');
+
+  /// Stream all resources (sorted by upload date descending)
+  Stream<List<Resource>> streamResources() {
+    return _resourcesCollection
+        .orderBy('uploadDate', descending: true)
+        .snapshots()
+        .map((snapshot) => snapshot.docs
+            .map((doc) => Resource.fromFirestore(doc))
+            .toList());
+  }
+
+  /// Upload a new resource
+  Future<void> uploadResource({
+    required String title,
+    required String description,
+    required String category,
+    required String driveLink,
+  }) async {
+    // Get current user info from Firebase Auth
+    final currentUser = FirebaseAuth.instance.currentUser;
+    
+    String uploadedBy = '';
+    String uploadedByName = 'Unknown';
+    
+    if (currentUser != null) {
+      uploadedBy = currentUser.uid;
+      final userDoc = await _usersCollection.doc(currentUser.uid).get();
+      if (userDoc.exists && userDoc.data() != null) {
+        uploadedByName = userDoc.data()!['name'] ?? currentUser.displayName ?? 'Unknown';
+      }
+    }
+
+    await _resourcesCollection.add({
+      'title': title,
+      'description': description,
+      'category': category,
+      'pdfUrl': driveLink,
+      'driveLink': driveLink,
+      'uploadedBy': uploadedBy,
+      'uploadedByName': uploadedByName,
+      'uploadDate': Timestamp.now(),
+    });
+  }
+
+  // ==================== MENTORSHIP REQUESTS ====================
+
+  /// Get mentorship requests collection reference
+  CollectionReference<Map<String, dynamic>> get _mentorshipRequestsCollection =>
+      _firestore.collection('mentorship_requests');
+
+  /// Send a mentorship request
   Future<void> sendMentorshipRequest(MentorshipRequest request) async {
-    await _firestore.collection('mentorship_requests').doc(request.id).set(request.toMap());
+    await _mentorshipRequestsCollection.doc(request.id).set(request.toMap());
+  }
+
+  /// Get mentorship requests for an alumni
+  Stream<List<MentorshipRequest>> streamMentorshipRequestsForAlumni(String alumniId) {
+    return _mentorshipRequestsCollection
+        .where('alumniId', isEqualTo: alumniId)
+        .orderBy('date', descending: true)
+        .snapshots()
+        .map((snapshot) => snapshot.docs
+            .map((doc) => MentorshipRequest.fromMap(doc.data(), doc.id))
+            .toList());
+  }
+
+  /// Get mentorship requests sent by a student
+  Stream<List<MentorshipRequest>> streamMentorshipRequestsForStudent(String studentId) {
+    return _mentorshipRequestsCollection
+        .where('studentId', isEqualTo: studentId)
+        .orderBy('date', descending: true)
+        .snapshots()
+        .map((snapshot) => snapshot.docs
+            .map((doc) => MentorshipRequest.fromMap(doc.data(), doc.id))
+            .toList());
+  }
+
+  /// Update mentorship request status
+  Future<void> updateMentorshipRequestStatus(String requestId, String status) async {
+    await _mentorshipRequestsCollection.doc(requestId).update({'status': status});
+  }
+
+  // ==================== SESSION BOOKINGS ====================
+
+  /// Get session bookings collection reference
+  CollectionReference<Map<String, dynamic>> get _sessionBookingsCollection =>
+      _firestore.collection('session_bookings');
+
+  /// Book a session
+  Future<void> bookSession(SessionBooking session) async {
+    print('📅 Booking session: ${session.id}');
+    print('📅 Alumni ID: ${session.alumniId}');
+    print('📅 Student ID: ${session.studentId}');
+    await _sessionBookingsCollection.doc(session.id).set(session.toMap());
+    print('✅ Session booked successfully');
+  }
+
+  /// Stream all sessions for an alumni (filter by status on client side to avoid index issues)
+  Stream<List<SessionBooking>> streamAllSessionsForAlumni(String alumniId) {
+    print('🔍 Streaming sessions for alumni: $alumniId');
+    return _sessionBookingsCollection
+        .where('alumniId', isEqualTo: alumniId)
+        .snapshots()
+        .map((snapshot) {
+          print('📊 Found ${snapshot.docs.length} sessions for alumni');
+          return snapshot.docs
+              .map((doc) => SessionBooking.fromMap(doc.data(), doc.id))
+              .toList();
+        });
+  }
+
+  /// Stream pending sessions for an alumni (uses client-side filtering)
+  Stream<List<SessionBooking>> streamPendingSessionsForAlumni(String alumniId) {
+    return streamAllSessionsForAlumni(alumniId).map((sessions) {
+      final pending = sessions.where((s) => s.status == 'pending').toList();
+      print('⏳ Pending sessions: ${pending.length}');
+      return pending..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    });
+  }
+
+  /// Stream accepted sessions for an alumni (uses client-side filtering)
+  Stream<List<SessionBooking>> streamAcceptedSessionsForAlumni(String alumniId) {
+    return streamAllSessionsForAlumni(alumniId).map((sessions) {
+      final accepted = sessions.where((s) => s.status == 'accepted').toList();
+      print('✅ Accepted sessions: ${accepted.length}');
+      return accepted..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    });
+  }
+
+  /// Stream all sessions for a student
+  Stream<List<SessionBooking>> streamSessionsForStudent(String studentId) {
+    return _sessionBookingsCollection
+        .where('studentId', isEqualTo: studentId)
+        .snapshots()
+        .map((snapshot) => snapshot.docs
+            .map((doc) => SessionBooking.fromMap(doc.data(), doc.id))
+            .toList()
+            ..sort((a, b) => b.createdAt.compareTo(a.createdAt)));
+  }
+
+  /// Update session status
+  Future<void> updateSessionStatus(String sessionId, String status, {String? meetingLink}) async {
+    final updates = <String, dynamic>{'status': status};
+
+    // Generate meeting link if accepting and none provided
+    if (status == 'accepted' && meetingLink == null) {
+      // Create a unique room name for the meeting
+      updates['meetingLink'] = 'session_${const Uuid().v4().substring(0, 8)}';
+    } else if (meetingLink != null) {
+      updates['meetingLink'] = meetingLink;
+    }
+
+    await _sessionBookingsCollection.doc(sessionId).update(updates);
+
+    // Increment session counts if completed
+    if (status == 'completed') {
+      try {
+        final doc = await _sessionBookingsCollection.doc(sessionId).get();
+        if (doc.exists) {
+          final data = doc.data();
+          if (data != null) {
+            final studentId = data['studentId'];
+            final alumniId = data['alumniId'];
+
+            // Increment for student and add XP
+            await _usersCollection.doc(studentId).update({
+              'totalSessions': FieldValue.increment(1),
+              'xp': FieldValue.increment(50),
+            });
+
+            // Increment for alumni
+            await _usersCollection.doc(alumniId).update({
+              'totalSessions': FieldValue.increment(1),
+            });
+          }
+        }
+      } catch (e) {
+        print('Error updating session counts: $e');
+      }
+    }
+  }
+
+  /// Get pending sessions count for alumni
+  Future<int> getPendingSessionsCount(String alumniId) async {
+    final snapshot = await _sessionBookingsCollection
+        .where('alumniId', isEqualTo: alumniId)
+        .get();
+    return snapshot.docs.where((doc) => doc.data()['status'] == 'pending').length;
   }
 }

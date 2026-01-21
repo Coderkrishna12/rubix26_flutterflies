@@ -40,6 +40,8 @@ class _CareerPathScreenState extends State<CareerPathScreen>
     }
 
     return Scaffold(
+      floatingActionButton: _buildInsightsButton(context),
+      floatingActionButtonLocation: FloatingActionButtonLocation.endFloat,
       body: Container(
         decoration: BoxDecoration(
           gradient: LinearGradient(
@@ -122,53 +124,44 @@ class _CareerPathScreenState extends State<CareerPathScreen>
   Widget _buildHeader(bool isDark, AppUser? currentUser) {
     return Padding(
       padding: const EdgeInsets.all(24),
-      child: Stack(
+      child: Row(
         children: [
-          Row(
-            children: [
-              IconButton(
-                onPressed: () => Navigator.pop(context),
-                icon: Container(
-                  padding: const EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                    color: isDark ? const Color(0xFF1A1A2E) : Colors.white,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: const Icon(Icons.arrow_back_rounded),
-                ),
+          IconButton(
+            onPressed: () => Navigator.pop(context),
+            icon: Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: isDark ? const Color(0xFF1A1A2E) : Colors.white,
+                borderRadius: BorderRadius.circular(12),
               ),
-              const SizedBox(width: 12),
-              
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      'Alumni Careers',
-                      style: TextStyle(
-                        fontSize: 24,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    Text(
-                      currentUser?.careerInterests != null && currentUser!.careerInterests!.isNotEmpty
-                          ? 'Based on your interest in ${currentUser!.careerInterests!.first}'
-                          : 'Find your mentors',
-                      style: const TextStyle(
-                        fontSize: 14,
-                        color: Colors.white70,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
+              child: const Icon(Icons.arrow_back_rounded),
+            ),
           ),
-          Positioned(
-            right: 0,
-            bottom: 0,
-            child: _buildInsightsButton(context),
-          )
+          const SizedBox(width: 12),
+          
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Alumni Careers',
+                  style: TextStyle(
+                    fontSize: 24,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                Text(
+                  currentUser?.careerInterests != null && currentUser!.careerInterests!.isNotEmpty
+                      ? 'Based on your interest in ${currentUser!.careerInterests!.first}'
+                      : 'Find your mentors',
+                  style: const TextStyle(
+                    fontSize: 14,
+                    color: Colors.white70,
+                  ),
+                ),
+              ],
+            ),
+          ),
         ],
       ),
     );
